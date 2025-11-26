@@ -29,7 +29,13 @@ import {
 	shareCredentialWithProjects,
 	shareCredentialWithUsers,
 } from '../shared/db/credentials';
-import { createAdmin, createManyUsers, createMember, createOwner } from '../shared/db/users';
+import {
+	createAdmin,
+	createChatUser,
+	createManyUsers,
+	createMember,
+	createOwner,
+} from '../shared/db/users';
 import type { SuperAgentTest } from '../shared/types';
 import { setupTestServer } from '../shared/utils';
 
@@ -39,14 +45,19 @@ const testServer = setupTestServer({ endpointGroups: ['credentials'] });
 
 let owner: User;
 let member: User;
+let chatUser: User;
 let admin: User;
 let secondMember: User;
+let viewer: User;
 
 let ownerPersonalProject: Project;
 let memberPersonalProject: Project;
+let teamProject: Project;
 
 let authOwnerAgent: SuperAgentTest;
 let authMemberAgent: SuperAgentTest;
+let authViewerAgent: SuperAgentTest;
+let authChatUserAgent: SuperAgentTest;
 let authAdminAgent: SuperAgentTest;
 
 let projectRepository: ProjectRepository;
@@ -57,8 +68,10 @@ beforeEach(async () => {
 
 	owner = await createOwner();
 	member = await createMember();
+	chatUser = await createChatUser();
 	admin = await createAdmin();
 	secondMember = await createMember();
+	viewer = await createMember();
 
 	ownerPersonalProject = await Container.get(ProjectRepository).getPersonalProjectForUserOrFail(
 		owner.id,
@@ -66,9 +79,14 @@ beforeEach(async () => {
 	memberPersonalProject = await Container.get(ProjectRepository).getPersonalProjectForUserOrFail(
 		member.id,
 	);
+	teamProject = await createTeamProject(undefined, admin);
+	await linkUserToProject(member, teamProject, 'project:editor');
+	await linkUserToProject(viewer, teamProject, 'project:viewer');
 
 	authOwnerAgent = testServer.authAgentFor(owner);
 	authMemberAgent = testServer.authAgentFor(member);
+	authViewerAgent = testServer.authAgentFor(viewer);
+	authChatUserAgent = testServer.authAgentFor(chatUser);
 	authAdminAgent = testServer.authAgentFor(admin);
 
 	projectRepository = Container.get(ProjectRepository);
@@ -121,6 +139,28 @@ describe('GET /credentials', () => {
 		validateMainCredentialData(member1Credential);
 		expect(member1Credential.data).toBeUndefined();
 		expect(member1Credential.id).toBe(savedCredential1.id);
+	});
+
+	test('should return only own creds for chat user', async () => {
+		const [chatUser1, chatUser2] = await createManyUsers(2, {
+			role: { slug: 'global:chatUser' },
+		});
+
+		const [savedCredential1] = await Promise.all([
+			saveCredential(randomCredentialPayload(), { user: chatUser1, role: 'credential:owner' }),
+			saveCredential(randomCredentialPayload(), { user: chatUser2, role: 'credential:owner' }),
+		]);
+
+		const response = await testServer.authAgentFor(chatUser1).get('/credentials');
+
+		expect(response.statusCode).toBe(200);
+		expect(response.body.data.length).toBe(1); // member retrieved only own cred
+
+		const [chatUser1Credential] = response.body.data;
+
+		validateMainCredentialData(chatUser1Credential);
+		expect(chatUser1Credential.data).toBeUndefined();
+		expect(chatUser1Credential.id).toBe(savedCredential1.id);
 	});
 
 	test('should return scopes when ?includeScopes=true', async () => {
@@ -930,6 +970,36 @@ describe('POST /credentials', () => {
 			});
 	});
 
+	test('should fail when viewer user tries to create credential in team project', async () => {
+		const response = await authViewerAgent
+			.post('/credentials')
+			.send({ ...randomCredentialPayload(), projectId: teamProject.id });
+
+		expect(response.statusCode).toBe(400);
+		expect(response.body.message).toBe(
+			"You don't have the permissions to save the credential in this project.",
+		);
+	});
+
+	test('should allow viewer user to create credential in their personal project', async () => {
+		const response = await authViewerAgent
+			.post('/credentials')
+			.send({ ...randomCredentialPayload() });
+
+		expect(response.statusCode).toBe(200);
+	});
+
+	test('should fail when chat user tries to create credential in their personal project', async () => {
+		const response = await authChatUserAgent
+			.post('/credentials')
+			.send({ ...randomCredentialPayload() });
+
+		expect(response.statusCode).toBe(400);
+		expect(response.body.message).toBe(
+			"You don't have the permissions to save the credential in this project.",
+		);
+	});
+
 	test('should fail when member tries to create credential with isGlobal=true', async () => {
 		const response = await authMemberAgent
 			.post('/credentials')
@@ -967,6 +1037,17 @@ describe('POST /credentials', () => {
 		expect(credential.isGlobal).toBe(false);
 	});
 
+	test('should not allow chat user to create credential with isGlobal=false', async () => {
+		const response = await authChatUserAgent
+			.post('/credentials')
+			.send({ ...randomCredentialPayload(), isGlobal: false });
+
+		expect(response.statusCode).toBe(400);
+		expect(response.body.message).toBe(
+			"You don't have the permissions to save the credential in this project.",
+		);
+	});
+
 	test('should allow member to create credential without passing isGlobal', async () => {
 		const payload = randomCredentialPayload();
 		delete payload.isGlobal;
@@ -979,6 +1060,18 @@ describe('POST /credentials', () => {
 			id: response.body.data.id,
 		});
 		expect(credential.isGlobal).toBe(false);
+	});
+
+	test('should not allow chat user to create credential without passing isGlobal', async () => {
+		const payload = randomCredentialPayload();
+		delete payload.isGlobal;
+
+		const response = await authChatUserAgent.post('/credentials').send(payload);
+
+		expect(response.statusCode).toBe(400);
+		expect(response.body.message).toBe(
+			"You don't have the permissions to save the credential in this project.",
+		);
 	});
 });
 
