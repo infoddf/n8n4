@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, computed } from 'vue';
 import type { UserAction } from '@n8n/design-system';
 import { useI18n } from '@n8n/i18n';
 import type {
@@ -12,17 +12,21 @@ import WorkflowHistoryListItem from './WorkflowHistoryListItem.vue';
 import type { IUser } from 'n8n-workflow';
 import { I18nT } from 'vue-i18n';
 import { useIntersectionObserver } from '@/app/composables/useIntersectionObserver';
-
 import { N8nLoading } from '@n8n/design-system';
+import { useSettingsStore } from '@/app/stores/settings.store';
+import { useEnvFeatureFlag } from '@/features/shared/envFeatureFlag/useEnvFeatureFlag';
+import { WORKFLOWS_DRAFT_PUBLISH_ENABLED_FLAG } from '@/app/constants';
+
 const props = defineProps<{
 	items: WorkflowHistory[];
-	activeItem: WorkflowHistory | null;
+	selectedItem?: WorkflowHistory | null;
 	actions: Array<UserAction<IUser>>;
 	requestNumberOfItems: number;
 	lastReceivedItemsLength: number;
 	evaluatedPruneDays: number;
 	shouldUpgrade?: boolean;
 	isListLoading?: boolean;
+	activeVersionId?: string;
 }>();
 
 const emit = defineEmits<{
@@ -30,7 +34,7 @@ const emit = defineEmits<{
 		value: {
 			action: WorkflowHistoryActionTypes[number];
 			id: WorkflowVersionId;
-			data: { formattedCreatedAt: string };
+			data: { formattedCreatedAt: string; versionName?: string; description?: string };
 		},
 	];
 	preview: [value: { event: MouseEvent; id: WorkflowVersionId }];
@@ -39,7 +43,8 @@ const emit = defineEmits<{
 }>();
 
 const i18n = useI18n();
-
+const settingsStore = useSettingsStore();
+const envFeatureFlag = useEnvFeatureFlag();
 const listElement = ref<Element | null>(null);
 const shouldAutoScroll = ref(true);
 
@@ -50,8 +55,31 @@ const { observe: observeForLoadMore } = useIntersectionObserver({
 		emit('loadMore', { take: props.requestNumberOfItems, skip: props.items.length }),
 });
 
-const getActions = (index: number) =>
-	index === 0 ? props.actions.filter((action) => action.value !== 'restore') : props.actions;
+const isDraftPublishEnabled = computed(() => {
+	return envFeatureFlag.check.value(WORKFLOWS_DRAFT_PUBLISH_ENABLED_FLAG);
+});
+
+const getActions = (item: WorkflowHistory, index: number) => {
+	let filteredActions = props.actions;
+
+	if (index === 0) {
+		filteredActions = filteredActions.filter((action) => action.value !== 'restore');
+	}
+
+	if (isDraftPublishEnabled.value) {
+		if (item.versionId === props.activeVersionId) {
+			filteredActions = filteredActions.filter((action) => action.value !== 'publish');
+		} else {
+			filteredActions = filteredActions.filter((action) => action.value !== 'unpublish');
+		}
+	} else {
+		filteredActions = filteredActions.filter(
+			(action) => action.value !== 'publish' && action.value !== 'unpublish',
+		);
+	}
+
+	return filteredActions;
+};
 
 const onAction = ({
 	action,
@@ -60,7 +88,7 @@ const onAction = ({
 }: {
 	action: WorkflowHistoryActionTypes[number];
 	id: WorkflowVersionId;
-	data: { formattedCreatedAt: string };
+	data: { formattedCreatedAt: string; versionName?: string; description?: string };
 }) => {
 	shouldAutoScroll.value = false;
 	emit('action', { action, id, data });
@@ -74,13 +102,13 @@ const onPreview = ({ event, id }: { event: MouseEvent; id: WorkflowVersionId }) 
 const onItemMounted = ({
 	index,
 	offsetTop,
-	isActive,
+	isSelected,
 }: {
 	index: number;
 	offsetTop: number;
-	isActive: boolean;
+	isSelected: boolean;
 }) => {
-	if (isActive && shouldAutoScroll.value) {
+	if (isSelected && shouldAutoScroll.value) {
 		shouldAutoScroll.value = false;
 		listElement.value?.scrollTo({ top: offsetTop, behavior: 'smooth' });
 	}
@@ -101,8 +129,9 @@ const onItemMounted = ({
 			:key="item.versionId"
 			:index="index"
 			:item="item"
-			:is-active="item.versionId === props.activeItem?.versionId"
-			:actions="getActions(index)"
+			:is-selected="item.versionId === props.selectedItem?.versionId"
+			:is-version-active="item.versionId === props.activeVersionId"
+			:actions="getActions(item, index)"
 			@action="onAction"
 			@preview="onPreview"
 			@mounted="onItemMounted"

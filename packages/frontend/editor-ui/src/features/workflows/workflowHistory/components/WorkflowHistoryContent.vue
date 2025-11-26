@@ -12,12 +12,18 @@ import { useI18n } from '@n8n/i18n';
 import type { IUser } from 'n8n-workflow';
 
 import { N8nButton, N8nIcon } from '@n8n/design-system';
+import { useEnvFeatureFlag } from '@/features/shared/envFeatureFlag/useEnvFeatureFlag';
+import { WORKFLOWS_DRAFT_PUBLISH_ENABLED_FLAG } from '@/app/constants';
+import { formatTimestamp } from '@/features/workflows/workflowHistory/utils';
+
 const i18n = useI18n();
+const envFeatureFlag = useEnvFeatureFlag();
 
 const props = defineProps<{
 	workflow: IWorkflowDb | null;
 	workflowVersion: WorkflowVersion | null;
 	actions: Array<UserAction<IUser>>;
+	isVersionActive?: boolean;
 	isListLoading?: boolean;
 	isFirstItemShown?: boolean;
 }>();
@@ -27,10 +33,14 @@ const emit = defineEmits<{
 		value: {
 			action: WorkflowHistoryActionTypes[number];
 			id: WorkflowVersionId;
-			data: { formattedCreatedAt: string };
+			data: { formattedCreatedAt: string; versionName?: string; description?: string };
 		},
 	];
 }>();
+
+const isDraftPublishEnabled = computed(() =>
+	envFeatureFlag.check.value(WORKFLOWS_DRAFT_PUBLISH_ENABLED_FLAG),
+);
 
 const workflowVersionPreview = computed<IWorkflowDb | undefined>(() => {
 	if (!props.workflowVersion || !props.workflow) {
@@ -44,11 +54,39 @@ const workflowVersionPreview = computed<IWorkflowDb | undefined>(() => {
 	};
 });
 
-const actions = computed(() =>
-	props.isFirstItemShown
-		? props.actions.filter((action) => action.value !== 'restore')
-		: props.actions,
-);
+const formattedCreatedAt = computed<string>(() => {
+	if (!props.workflowVersion) {
+		return '';
+	}
+	const { date, time } = formatTimestamp(props.workflowVersion.createdAt);
+	return i18n.baseText('workflowHistory.item.createdAt', { interpolate: { date, time } });
+});
+
+const versionNameDisplay = computed(() => {
+	return props.workflowVersion?.name ?? formattedCreatedAt.value;
+});
+
+const actions = computed(() => {
+	let filteredActions = props.actions;
+
+	if (props.isFirstItemShown) {
+		filteredActions = filteredActions.filter((action) => action.value !== 'restore');
+	}
+
+	if (isDraftPublishEnabled.value) {
+		if (props.isVersionActive) {
+			filteredActions = filteredActions.filter((action) => action.value !== 'publish');
+		} else {
+			filteredActions = filteredActions.filter((action) => action.value !== 'unpublish');
+		}
+	} else {
+		filteredActions = filteredActions.filter(
+			(action) => action.value !== 'publish' && action.value !== 'unpublish',
+		);
+	}
+
+	return filteredActions;
+});
 
 const onAction = ({
 	action,
@@ -57,7 +95,7 @@ const onAction = ({
 }: {
 	action: WorkflowHistoryActionTypes[number];
 	id: WorkflowVersionId;
-	data: { formattedCreatedAt: string };
+	data: { formattedCreatedAt: string; versionName?: string; description?: string };
 }) => {
 	emit('action', { action, id, data });
 };
@@ -77,12 +115,17 @@ const onAction = ({
 				:class="$style.card"
 				:index="-1"
 				:item="props.workflowVersion"
-				:is-active="false"
+				:is-selected="false"
 				:actions="actions"
 				@action="onAction"
 			>
 				<template #default="{ formattedCreatedAt }">
-					<section :class="$style.text">
+					<section v-if="isDraftPublishEnabled" :class="$style.text">
+						<p v-if="versionNameDisplay" :class="$style.mainLine">
+							{{ versionNameDisplay }}
+						</p>
+					</section>
+					<section v-else :class="$style.textOld">
 						<p>
 							<span :class="$style.label">
 								{{ i18n.baseText('workflowHistory.content.title') }}:
@@ -141,6 +184,49 @@ const onAction = ({
 	align-items: start;
 
 	.text {
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 auto;
+
+		p {
+			display: flex;
+			align-items: center;
+			padding: 0;
+			margin: 0;
+			cursor: default;
+			gap: var(--spacing--5xs);
+		}
+
+		.mainLine {
+			font-size: var(--font-size--md);
+			font-weight: var(--font-weight--bold);
+			color: var(--color--text--shade-1);
+		}
+
+		.metaItem {
+			font-size: var(--font-size--sm);
+			color: var(--color--text);
+		}
+
+		.label {
+			color: var(--color--text--tint-1);
+			padding-right: var(--spacing--4xs);
+		}
+
+		time,
+		span,
+		data {
+			max-width: unset;
+			justify-self: unset;
+			white-space: unset;
+			overflow: visible;
+			text-overflow: unset;
+			padding: 0;
+			font-size: var(--font-size--sm);
+		}
+	}
+
+	.textOld {
 		display: flex;
 		flex-direction: column;
 		flex: 1 1 auto;
